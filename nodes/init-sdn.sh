@@ -1,94 +1,64 @@
-#!/bin/bash
+#!/usr/bin/env bash
+# Bootstraps one Open vSwitch node:
+#   1. starts OVSDB and ovs-vswitchd (userspace datapath, no kernel module needed)
+#   2. creates the OpenFlow 1.3 bridge br-int
+#   3. creates a VXLAN interface towards the peer node and plugs it into br-int
+#   4. assigns the overlay IP and connects the bridge to the Ryu controller
+set -euo pipefail
 
-echo "[OVS] Initialisation userspace..."
+: "${NODE_ID:?NODE_ID must be set}"
+: "${CONTROLLER_IP:?CONTROLLER_IP must be set}"
+: "${REMOTE_IP:?REMOTE_IP must be set}"
+: "${OVERLAY_IP:?OVERLAY_IP must be set}"
+OPENFLOW_PORT="${OPENFLOW_PORT:-6653}"
+OVERLAY_PREFIX="${OVERLAY_PREFIX:-24}"
+OVERLAY_MTU="${OVERLAY_MTU:-1450}"
+VXLAN_VNI="${VXLAN_VNI:-100}"
+VXLAN_PORT="${VXLAN_PORT:-4789}"
+UNDERLAY_IF="${UNDERLAY_IF:-eth0}"
 
+BRIDGE="br-int"
+DPID="$(printf '%016x' "${NODE_ID}")"
+
+log() { echo "[ovs${NODE_ID}] $*"; }
+
+log "Starting Open vSwitch"
 mkdir -p /var/run/openvswitch /etc/openvswitch
-
-if [ ! -f /etc/openvswitch/conf.db ]; then
-    ovsdb-tool create /etc/openvswitch/conf.db \
-        /usr/share/openvswitch/vswitch.ovsschema
+if [[ ! -f /etc/openvswitch/conf.db ]]; then
+    ovsdb-tool create /etc/openvswitch/conf.db /usr/share/openvswitch/vswitch.ovsschema
 fi
-
-ovsdb-server \
+# --detach returns only once each daemon is ready, so no sleep is needed.
+ovsdb-server /etc/openvswitch/conf.db \
     --remote=punix:/var/run/openvswitch/db.sock \
-    --remote=db:Open_vSwitch,Open_vSwitch,manager_options \
     --pidfile --detach --log-file
-
-sleep 1
-
 ovs-vsctl --no-wait init
-
 ovs-vswitchd --pidfile --detach --log-file
 
-sleep 2
+log "Creating bridge ${BRIDGE} (DPID ${DPID}, OpenFlow 1.3, fail-mode secure)"
+# fail_mode=secure: if the controller is unreachable the switch keeps its
+# installed rules instead of falling back to an unfiltered learning switch.
+ovs-vsctl --if-exists del-br "${BRIDGE}"
+ovs-vsctl add-br "${BRIDGE}" \
+    -- set bridge "${BRIDGE}" datapath_type=netdev protocols=OpenFlow13 \
+       fail_mode=secure other-config:datapath-id="${DPID}"
 
-# Reset bridge
-ovs-vsctl --if-exists del-br br-int
-
-# Bridge OVS userspace
-ovs-vsctl add-br br-int \
-    -- set bridge br-int datapath_type=netdev
-
-# OpenFlow 1.3
-ovs-vsctl set bridge br-int protocols=OpenFlow13
-
-# DPID
-DPID=$(printf "%016d" "${NODE_ID}")
-ovs-vsctl set bridge br-int other-config:datapath-id=$DPID
-
-echo "[OVS] DPID = $DPID"
-
-# VXLAN kernel Linux
-echo "[OVS] Creating VXLAN tunnel to ${REMOTE_IP}..."
-
-if [ -z "${REMOTE_IP}" ]; then
-    echo "[ERROR] REMOTE_IP not set"
-    exit 1
-fi
-
+log "Creating VXLAN tunnel to ${REMOTE_IP} (VNI ${VXLAN_VNI}, UDP ${VXLAN_PORT})"
 ip link del vxlan0 2>/dev/null || true
+ip link add vxlan0 type vxlan id "${VXLAN_VNI}" dstport "${VXLAN_PORT}" \
+    remote "${REMOTE_IP}" dev "${UNDERLAY_IF}"
+ip link set vxlan0 mtu "${OVERLAY_MTU}" up
+ovs-vsctl add-port "${BRIDGE}" vxlan0
 
-if ! ip link add vxlan0 type vxlan id 100 dstport 4789 remote "${REMOTE_IP}" dev eth0; then
-    echo "[ERROR] Failed to create VXLAN interface"
-    exit 1
-fi
+log "Assigning overlay address ${OVERLAY_IP}/${OVERLAY_PREFIX}"
+ip addr replace "${OVERLAY_IP}/${OVERLAY_PREFIX}" dev "${BRIDGE}"
+ip link set "${BRIDGE}" mtu "${OVERLAY_MTU}" up
 
-ip link set vxlan0 mtu 1450
-ip link set vxlan0 up
-
-if ! ip link show vxlan0 | grep -q "UP"; then
-    echo "[ERROR] VXLAN interface failed to come up"
-    exit 1
-fi
-
-echo "[OVS] VXLAN tunnel created successfully"
-
-# Attach VXLAN to OVS
-echo "[OVS] Attaching VXLAN interface to bridge..."
-if ! ovs-vsctl --may-exist add-port br-int vxlan0; then
-    echo "[ERROR] Failed to attach VXLAN port to br-int"
-    exit 1
-fi
-
-# Overlay IP
-echo "[OVS] Configuring overlay IP ${LOCAL_IP}/24..."
-ip addr add ${LOCAL_IP}/24 dev br-int 2>/dev/null || true
-
-ip link set br-int mtu 1450
-if ! ip link set br-int up; then
-    echo "[ERROR] Failed to bring up br-int interface"
-    exit 1
-fi
-
-# Ryu controller
-echo "[OVS] Connecting to Ryu controller at ${CONTROLLER_IP}:6653..."
-if ! ovs-vsctl set-controller br-int tcp:${CONTROLLER_IP}:6653; then
-    echo "[ERROR] Failed to set controller"
-    exit 1
-fi
-
-echo "[OVS] Final configuration"
+log "Connecting to controller tcp:${CONTROLLER_IP}:${OPENFLOW_PORT}"
+ovs-vsctl set-controller "${BRIDGE}" "tcp:${CONTROLLER_IP}:${OPENFLOW_PORT}"
 
 ovs-vsctl show
+log "Node ready"
 
-tail -f /dev/null
+# Keep the container running. With "init: true" in Compose, SIGTERM is
+# forwarded here and the container stops immediately.
+exec sleep infinity
