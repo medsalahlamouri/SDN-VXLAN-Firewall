@@ -1,0 +1,14 @@
+# Runtime dependencies of the Ryu controller, pinned for reproducible builds.
+# Ryu itself is installed from source in the Dockerfile (see the note there).
+dnspython==2.6.1
+eventlet==0.33.3
+greenlet==3.1.1
+msgpack==1.1.0
+netaddr==1.3.0
+oslo.config==9.6.0
+ovs==3.4.1
+packaging==24.2
+Routes==2.5.1
+six==1.17.0
+tinyrpc==1.1.7
+WebOb==1.8.9
