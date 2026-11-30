@@ -1,0 +1,4 @@
+ignored:
+  # Pinning exact apt package versions breaks the build as soon as Ubuntu
+  # publishes a security update; the base image tag (ubuntu:24.04) is pinned instead.
+  - DL3008

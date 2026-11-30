@@ -1,0 +1,64 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    name: Lint
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Ruff (Python)
+        run: |
+          pip install ruff==0.17.6
+          ruff check .
+          ruff format --check .
+
+      - name: ShellCheck (Bash)
+        run: shellcheck -x nodes/*.sh tests/*.sh
+
+      - name: Hadolint (Dockerfiles)
+        uses: hadolint/hadolint-action@v3.5.0
+        with:
+          recursive: true
+
+  lab:
+    name: Lab integration tests
+    needs: lint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Install firewall dependencies
+        run: pip install -r requirements.txt
+
+      - name: Start the lab
+        run: docker compose up --build --detach --wait
+
+      - name: Run validation suites
+        run: bash tests/run_all.sh
+
+      - name: Show logs on failure
+        if: failure()
+        run: docker compose logs --no-color
+
+      - name: Stop the lab
+        if: always()
+        run: docker compose down --volumes
