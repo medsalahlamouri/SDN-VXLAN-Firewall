@@ -1,64 +1,72 @@
+name: sdn-vxlan-firewall
+
+# Settings shared by both Open vSwitch nodes
+x-ovs-node: &ovs-node
+  build: ./nodes
+  privileged: true   # required to create the VXLAN interface and run OVS
+  init: true         # forwards SIGTERM so the container stops immediately
+  depends_on:
+    ryu:
+      condition: service_healthy
+  healthcheck:
+    test: ["CMD-SHELL", "ovs-vsctl get controller br-int is_connected | grep -q true"]
+    interval: 5s
+    timeout: 3s
+    retries: 12
+    start_period: 10s
+  restart: unless-stopped
+
 services:
   ryu:
-    build:
-      context: ./ryu
+    build: ./ryu
     container_name: ryu
     ports:
-      - "6653:6653"
-      - "8080:8080"
-    command: >
-      ryu-manager
-      --ofp-tcp-listen-port 6653
-      --wsapi-port 8080
-      ryu.app.simple_switch_13
-      ryu.app.ofctl_rest
+      # The REST API has no authentication: expose it on the host loopback only.
+      # The OpenFlow port (6653) stays on the internal network.
+      - "127.0.0.1:${RYU_API_PORT:-8080}:8080"
     networks:
-      sdn-net:
-        ipv4_address: 172.33.0.10
+      underlay:
+        ipv4_address: ${RYU_IP:-172.33.0.10}
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8080/stats/switches"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/stats/switches', timeout=2)"]
       interval: 5s
-      timeout: 2s
-      retries: 5
+      timeout: 3s
+      retries: 12
     restart: unless-stopped
 
   ovs1:
-    build:
-      context: ./nodes
+    <<: *ovs-node
     container_name: ovs1
-    privileged: true
     environment:
-      - CONTROLLER_IP=172.33.0.10
-      - NODE_ID=1
-      - REMOTE_IP=172.33.0.12
-      - LOCAL_IP=10.0.0.1
+      NODE_ID: "1"
+      CONTROLLER_IP: ${RYU_IP:-172.33.0.10}
+      REMOTE_IP: ${OVS2_IP:-172.33.0.12}
+      OVERLAY_IP: ${OVS1_OVERLAY_IP:-10.0.0.1}
+      VXLAN_VNI: ${VXLAN_VNI:-100}
+      VXLAN_PORT: ${VXLAN_PORT:-4789}
+      OVERLAY_MTU: ${OVERLAY_MTU:-1450}
     networks:
-      sdn-net:
-        ipv4_address: 172.33.0.11
-    depends_on:
-      - ryu
-    restart: unless-stopped
+      underlay:
+        ipv4_address: ${OVS1_IP:-172.33.0.11}
 
   ovs2:
-    build:
-      context: ./nodes
+    <<: *ovs-node
     container_name: ovs2
-    privileged: true
     environment:
-      - CONTROLLER_IP=172.33.0.10
-      - NODE_ID=2
-      - REMOTE_IP=172.33.0.11
-      - LOCAL_IP=10.0.0.2
+      NODE_ID: "2"
+      CONTROLLER_IP: ${RYU_IP:-172.33.0.10}
+      REMOTE_IP: ${OVS1_IP:-172.33.0.11}
+      OVERLAY_IP: ${OVS2_OVERLAY_IP:-10.0.0.2}
+      VXLAN_VNI: ${VXLAN_VNI:-100}
+      VXLAN_PORT: ${VXLAN_PORT:-4789}
+      OVERLAY_MTU: ${OVERLAY_MTU:-1450}
     networks:
-      sdn-net:
-        ipv4_address: 172.33.0.12
-    depends_on:
-      - ryu
-    restart: unless-stopped
+      underlay:
+        ipv4_address: ${OVS2_IP:-172.33.0.12}
 
 networks:
-  sdn-net:
+  underlay:
     driver: bridge
     ipam:
       config:
-        - subnet: 172.33.0.0/24
+        - subnet: ${UNDERLAY_SUBNET:-172.33.0.0/24}
