@@ -1,0 +1,19 @@
+# Drop rules managed by firewall.py.
+# Each rule is installed on every switch connected to the controller.
+#
+#   name      unique identifier (used with --rule)
+#   src, dst  IPv4 host addresses on the overlay network
+#   protocol  icmp | tcp | udp
+#   dst_port  optional, tcp/udp only
+
+rules:
+  - name: icmp-ovs1-to-ovs2
+    src: 10.0.0.1
+    dst: 10.0.0.2
+    protocol: icmp
+
+  - name: ssh-ovs2-to-ovs1
+    src: 10.0.0.2
+    dst: 10.0.0.1
+    protocol: tcp
+    dst_port: 22
